@@ -1,0 +1,75 @@
+name: Build APK
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: v42_work
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          cmdline-tools-version: '15859902'
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: platform-tools
+      - name: Install Android SDK platforms and build tools
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+      - name: Prepare pinned APKTool dependencies
+        run: ./scripts/setup_apktool.sh
+      - name: Verify APKTool dependencies
+        run: |
+          set -euo pipefail
+          aar="app/libs/apktool/apktool-android.aar"
+          [[ -s "$aar" ]] || { echo "Required APKTool AAR is missing or empty: $aar" >&2; exit 1; }
+          unzip -tqq "$aar"
+          shopt -s nullglob
+          jars=(app/libs/apktool/runtime/*.jar)
+          ((${#jars[@]} > 0)) || { echo "No APKTool runtime JARs were produced." >&2; exit 1; }
+          for jar in "${jars[@]}"; do
+            [[ -s "$jar" ]] || { echo "Required runtime JAR is missing or empty: $jar" >&2; exit 1; }
+            unzip -tqq "$jar"
+          done
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Assemble debug APK
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee build-log.txt
+      - name: Verify APK output
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          [[ -s "$apk" ]] || { echo "Debug APK was not produced: $apk" >&2; exit 1; }
+          size_bytes="$(wc -c < "$apk" | tr -d '[:space:]')"
+          printf 'APK path: v42_work/%s\nAPK size: %s bytes\n' "$apk" "$size_bytes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: build-log
+          path: v42_work/build-log.txt
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: APK-Forge-Pro
+          path: v42_work/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
